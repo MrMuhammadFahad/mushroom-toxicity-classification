@@ -1,0 +1,210 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage{hyperref}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{caption}
+\usepackage{float}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue,
+  urlcolor=blue,
+  citecolor=blue
+}
+
+\lstdefinelanguage{PythonPlus}{
+  language=Python,
+  morekeywords={as, True, False, None, yield, async, await, match, case}
+}
+
+\definecolor{codebg}{RGB}{245,245,250}
+\lstset{
+  language=PythonPlus,
+  basicstyle=\ttfamily\small,
+  keywordstyle=\color{blue!60!black}\bfseries,
+  commentstyle=\color{gray!70!black}\itshape,
+  stringstyle=\color{teal!60!black},
+  backgroundcolor=\color{codebg},
+  frame=single,
+  framerule=0.2pt,
+  rulecolor=\color{gray!50},
+  breaklines=true,
+  showstringspaces=false,
+  tabsize=4,
+  columns=fullflexible,
+  keepspaces=true
+}
+
+\title{Mushroom Toxicity Classification\\[0.4em]
+\large Support Vector Machine, $k$-NN, MLP, and RBF Network}
+\author{}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+We predict whether a mushroom is \emph{edible} or \emph{poisonous} from purely categorical attributes of the UCI / OpenML mushroom dataset. Categorical features are one-hot encoded; we train and compare a linear support vector machine, $k$-nearest neighbors, a multi-layer perceptron, and an RBF-based network built from a Nystro\"{o}m RBF feature map with a linear classifier. Models are scored with accuracy, precision, and recall (positive class: poisonous). The implementation is in \texttt{Python} using \texttt{scikit-learn}. Dataset access: Kaggle mirror of UCI \cite{kaggle} and OpenML (data id 24) \cite{openml24}.
+\end{abstract}
+
+\section{Introduction}
+Binary classification of mushroom edibility is a standard benchmark: all describing variables are nominal, the label is unambiguous, and the sample is class-balanced. The project implements four required learners---SVM, $k$-NN, MLP, and an RBF network---and reports accuracy, precision, and recall to compare them \cite{sklearn-user-guide}.
+
+\section{Dataset description}
+\begin{itemize}
+  \item \textbf{Source.} The same UCI ``Mushroom'' data on Kaggle under the name \emph{Mushroom Classification} (UCIml): \url{https://www.kaggle.com/datasets/uciml/mushroom-classification} \cite{kaggle}.
+  \item \textbf{Programmatic access.} \texttt{sklearn.datasets.fetch\_openml(data\_id=24)} (OpenML id 24) \cite{openml24}, which matches the UCI / Kaggle column definitions.
+  \item \textbf{Target.} The column \texttt{class} (or equivalent) indicates \texttt{e} (edible) or \texttt{p} (poisonous). In code, edible is encoded as $0$ and poisonous as $1$ so that precision and recall refer to the \textbf{poisonous} class.
+  \item \textbf{Features.} All $22$ describing attributes in the classic file are categorical (cap shape, odor, etc.); there are no continuous measurements in the raw table.
+\end{itemize}
+
+\section{Preprocessing}
+We use an $80\%/20\%$ stratified train--test split (\texttt{random\_state=42}) so both classes keep the same proportion in each split. A \texttt{ColumnTransformer} applies \texttt{OneHotEncoder} with \texttt{sparse\_output=False} to every feature column, producing a high-dimensional binary design matrix suitable for linear models and neural networks. For $k$-NN, MLP, and the RBF network path, we additionally apply \texttt{StandardScaler} on the dense one-hot matrix so distance-based and RBF-based steps see features on a comparable scale; the linear SVM is fit on the unscaled one-hot matrix (common for sparse/interpretable linear models on dummy variables).
+
+The following listing shows data loading, label construction, the one-hot \texttt{ColumnTransformer}, and the train--test split used before training.
+
+\begin{lstlisting}
+from sklearn.compose import ColumnTransformer
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import OneHotEncoder, StandardScaler
+from sklearn.datasets import fetch_openml
+
+RANDOM_STATE = 42
+
+def load_mushroom_data():
+    bunch = fetch_openml(data_id=24, as_frame=True, parser="auto")
+    X = bunch.data
+    y_raw = bunch.target
+    y_str = y_raw.astype(str).str.lower().str.strip()
+    y = ((y_str.str[0] == "p")
+         | (y_str.str.contains("poison", case=False, na=False))).astype(int)
+    feature_names = list(X.columns)
+    return X, y, feature_names, str(bunch.target.name)
+
+def build_preprocessor(feature_names):
+    ohe = OneHotEncoder(sparse_output=False, handle_unknown="ignore")
+    return ColumnTransformer([("cat", ohe, feature_names)], remainder="drop")
+
+# In evaluate_models: stratified split and transform
+# X_train, X_test, y_train, y_test = train_test_split(
+#     X, y, test_size=0.2, random_state=RANDOM_STATE, stratify=y)
+# preprocessor = build_preprocessor(feature_names)
+# X_train_t = preprocessor.fit_transform(X_train)
+# X_test_t  = preprocessor.transform(X_test)
+\end{lstlisting}
+
+\section{Methods}
+\subsection{Support vector machine (linear)}
+We use \texttt{LinearSVC} with $C=1.0$ and \texttt{class\_weight="balanced"} to marginally up-weight the minority class if any skew appears after encoding. The model operates directly on the one-hot matrix (no \texttt{StandardScaler} in our pipeline for this model).
+
+\subsection{$k$-nearest neighbors}
+\texttt{KNeighborsClassifier} with $k=5$, \texttt{p=2} (Euclidean distance), and \texttt{weights="distance"} so closer neighbors count more. Input is scaled one-hot features.
+
+\subsection{Multi-layer perceptron (MLP)}
+\texttt{MLPClassifier} with one hidden structure $(32, 16)$, ReLU activations, Adam \cite{kingma2014adam}, and early stopping on a validation fraction. Input is scaled one-hot.
+
+\subsection{RBF network (Nystro\"{o}m + linear classifier)}
+A practical RBF ``network'' in scikit-learn stacks an explicit RBF feature map with a linear readout. We use \texttt{Nystroem(kernel="rbf", gamma=0.05, n\_components=800)} to approximate the RBF kernel feature space \cite{williams2001nystroem, sklearn-nystroem}, followed by \texttt{SGDClassifier(loss="log\_loss")} as the output layer. Input is \texttt{StandardScaler}-transformed one-hot, then the pipeline: Nystro\"{o}m RBF block $\rightarrow$ logistic loss linear model.
+
+The model factory (abbreviated) is:
+
+\begin{lstlisting}
+from sklearn.kernel_approximation import Nystroem
+from sklearn.linear_model import SGDClassifier
+from sklearn.neighbors import KNeighborsClassifier
+from sklearn.neural_network import MLPClassifier
+from sklearn.pipeline import Pipeline
+from sklearn.svm import LinearSVC
+
+RANDOM_STATE = 42
+
+def get_models():
+    return {
+        "SVM (Linear)": LinearSVC(
+            C=1.0, dual="auto", class_weight="balanced",
+            max_iter=5000, random_state=RANDOM_STATE
+        ),
+        "k-NN (k=5)": KNeighborsClassifier(
+            n_neighbors=5, weights="distance", p=2
+        ),
+        "MLP": MLPClassifier(
+            hidden_layer_sizes=(32, 16), activation="relu", solver="adam",
+            max_iter=500, early_stopping=True, n_iter_no_change=15,
+            random_state=RANDOM_STATE
+        ),
+        "RBF network (Nystroem+SGD)": Pipeline([
+            ("rbf", Nystroem(
+                kernel="rbf", gamma=0.05, n_components=800,
+                random_state=RANDOM_STATE
+            )),
+            ("clf", SGDClassifier(
+                loss="log_loss", max_iter=3000, early_stopping=False,
+                random_state=RANDOM_STATE
+            )),
+        ]),
+    }
+\end{lstlisting}
+
+\subsection{Evaluation}
+For the test set, we report \texttt{accuracy\_score}, and \texttt{precision\_score} / \texttt{recall\_score} with \texttt{average="binary"} and \texttt{pos\_label=1} (poisonous). A full per-class \texttt{classification\_report} is also written to \path{results/classification_reports.txt}.
+
+\begin{lstlisting}
+from sklearn.metrics import accuracy_score, precision_score, recall_score
+
+y_pred = est.predict(Xte)
+acc = accuracy_score(y_test, y_pred)
+prec = precision_score(
+    y_test, y_pred, average="binary", pos_label=1, zero_division=0
+)
+rec = recall_score(
+    y_test, y_pred, average="binary", pos_label=1, zero_division=0
+)
+\end{lstlisting}
+
+\section{Results}
+Table~\ref{tab:metrics} summarizes test-set performance. Metrics are from \path{results/metrics.json} produced by \texttt{mushroom\_classification.py} with a fixed random seed; minor differences can appear on other machines or library versions.
+
+\begin{table}[H]
+  \centering
+  \caption{Test-set performance (positive class = poisonous).}
+  \label{tab:metrics}
+  \begin{tabular}{lccc}
+    \toprule
+    \textbf{Model} & \textbf{Accuracy} & \textbf{Precision} & \textbf{Recall} \\
+    \midrule
+    SVM (Linear) & 1.0000 & 1.0000 & 1.0000 \\
+    $k$-NN ($k=5$) & 0.9988 & 1.0000 & 0.9974 \\
+    MLP & 0.9988 & 1.0000 & 0.9974 \\
+    RBF network (Nystroem+SGD) & 0.9828 & 1.0000 & 0.9642 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+The linear SVM attains a perfect test score on this run; the classical mushroom problem is (after encoding) very close to linearly separable in the one-hot space. $k$-NN and the MLP are effectively tied, with a tiny number of errors or borderline support patterns. The RBF expansion plus linear SGD is slightly weaker, which is expected: it approximates a kernelized boundary with a finite RBF feature budget (here $800$ components) and a linear output; tuning $\gamma$ and \texttt{n\_components} or switching the readout to \texttt{LinearSVC} could close part of the gap \cite{sklearn-user-guide}.
+
+\section{Discussion}
+\textbf{Dataset and leakage.} The UCI mushroom file is a teaching dataset; in real foraging, identification must \emph{never} rely on a model alone. From a learning perspective, attributes are all categorical, so one-hot encoding is the standard choice; class balance is good, so accuracy is a meaningful first metric. Precision and recall for the \emph{poisonous} class are appropriate when false negatives (edible predicted as safe when poisonous) are costly; on our run, all models show high or perfect precision on the poisonous class.
+
+\textbf{Model choices.} Linear SVM and kernel-like RBF construction serve different inductive biases: the former finds a max-margin hyperplane; the latter builds a rich nonlinear basis then fits a simple top layer. MLPs learn their own internal representations; $k$-NN is a nonparametric local vote in encoded space. The comparable scores reflect that, for this dataset, many decision boundaries can separate the two classes.
+
+\section{Conclusion}
+We implemented the required four families---linear SVM, $k$-NN, MLP, and an RBF feature network (Nystro\"{o}m + SGD)---on the UCI / OpenML mushroom data with one-hot encoding, stratified splitting, and where appropriate, scaling. All models achieved strong test accuracy, with the linear SVM and nearest-neighbor/MLP pairs at the top of the table, and the explicit RBF-network pipeline still above $98\%$ accuracy. The code and tabulated metrics are in the submitted project directory (\path{mushroom\_classification.py}, \path{results/}).
+
+\begin{thebibliography}{9}
+\bibitem{kaggle} Kaggle / UCIml, ``Mushroom Classification'' (UCI mushroom dataset mirror).
+  \url{https://www.kaggle.com/datasets/uciml/mushroom-classification}
+\bibitem{openml24} OpenML, dataset id 24, \emph{Mushroom}.
+  \url{https://www.openml.org/d/24}
+\bibitem{sklearn-user-guide} Pedregosa et al., scikit-learn user guide (v1.3+).
+  \url{https://scikit-learn.org/stable/user_guide.html}
+\bibitem{kingma2014adam} D.P.~Kingma and J.~Ba, ``Adam: A method for stochastic optimization,'' ICLR, 2015.
+\bibitem{williams2001nystroem} C.~K.~I.~Williams and M.~Seeger, ``Using the Nystr\"{o}m method to speed up kernel machines,'' NIPS, 2001.
+\bibitem{sklearn-nystroem} scikit-learn, \texttt{sklearn.kernel\_approximation.Nystroem}.
+  \url{https://scikit-learn.org/stable/modules/kernel_approximation.html#nystroem}
+\end{thebibliography}
+
+\end{document}

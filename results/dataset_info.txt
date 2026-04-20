@@ -1,0 +1,3 @@
+Target: class
+Rows: 8124, Features: 22
+Class balance (1=poisonous): 0.482 poisonous
